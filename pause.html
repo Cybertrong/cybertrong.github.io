@@ -251,9 +251,66 @@ canvas {
       c: ['#ffffff', '#ffd400', '#5ce1e6', '#ff5fa2', '#8d6bff'][i % 5], ph: Math.random() * 6 });
   }
 
-  function resetPlayer() { player = { x: W / 2, y: H - 58, alive: true, inv: 2, respawn: 0, cool: 0 }; }
+  // ── 5 phases : le jeu se « sublime » de vague en vague ──
+  var PHASES = [
+    { n: 'LE CROQUIS',       b: 'Tout commence au crayon.',            bg: ['#07070f', '#07070f'], shot: ['#ffd400', '#e2231a'] },
+    { n: 'LA MAQUETTE',      b: 'Grille, marges, alignements : on cadre !', bg: ['#050f26', '#0b2350'], shot: ['#5ce1e6', '#ffffff'] },
+    { n: 'LA PALETTE',       b: 'Plus de jaune ? Avec plaisir !',      bg: ['#14062b', '#3a0f4f'], shot: ['#ff5fa2', '#ffd400'] },
+    { n: 'LA TYPO',          b: 'Le Comic Sans attendra son tour.',    bg: ['#24081c', '#0e0a2a'], shot: ['#ff8a1f', '#ffffff'] },
+    { n: "LE CHEF-D'OEUVRE", b: 'Le client pleure... de joie.',        bg: ['#2a1800', '#07070f'], shot: ['#ffd400', '#ffffff'] }
+  ];
+  var phase = 0, prevPhase = 0, phaseT = 9;
+  var MAX_LIVES = 6;
+  // ce que chaque phase débloque (cumulatif)
+  var REWARDS = [null,
+    { life: 1, txt: 'BONUS : +1 VIE' },
+    { txt: 'BONUS : TIR DOUBLE !' },
+    { life: 1, txt: 'BONUS : TIR RAPIDE + 1 VIE !' },
+    { life: 1, shield: true, txt: 'BONUS : TIR TRIPLE + BOUCLIER !' }
+  ];
+  function gun() {   // tirs par salve, délai, balles max à l'écran
+    return { n: phase >= 4 ? 3 : phase >= 2 ? 2 : 1, cool: phase >= 3 ? .13 : .2, max: phase >= 4 ? 9 : phase >= 3 ? 6 : phase >= 2 ? 4 : 2 };
+  }
+  var BLOBS = ['#ffd400', '#e2231a', '#5ce1e6', '#ff5fa2', '#8d6bff', '#5fdc6a'];
+  var GLYPHS = 'Aa&@g?R*Q!';
+  var deco = [];
+  for (var di = 0; di < 14; di++) deco.push({ x: Math.random() * W, y: Math.random() * H, v: 8 + Math.random() * 18,
+    r: 50 + Math.random() * 70, ch: GLYPHS[di % GLYPHS.length], sz: 16 + (Math.random() * 3 | 0) * 8, ph: Math.random() * 6 });
+
+  function drawBg(p, a) {
+    var P = PHASES[p];
+    ctx.globalAlpha = a;
+    var g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, P.bg[0]); g.addColorStop(1, P.bg[1]);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    if (p === 1) {                       // maquette : grille de mise en page
+      ctx.fillStyle = 'rgba(92,225,230,.10)';
+      for (var x = 16; x < W; x += 32) ctx.fillRect(x, 0, 1, H);
+      var off = (T * 18) % 32;
+      for (var y = off - 32; y < H; y += 32) ctx.fillRect(0, y | 0, W, 1);
+    } else if (p === 2) {                // palette : taches de couleur
+      deco.forEach(function (d, i) {
+        if (i > 5) return;
+        ctx.globalAlpha = a * .13; ctx.fillStyle = BLOBS[i];
+        ctx.beginPath(); ctx.arc(d.x, d.y, d.r + Math.sin(T + d.ph) * 10, 0, 7); ctx.fill();
+      });
+    } else if (p === 3) {                // typo : lettres qui flottent
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      deco.forEach(function (d, i) {
+        ctx.globalAlpha = a * .16; ctx.fillStyle = BLOBS[i % 6];
+        ctx.font = d.sz * 2 + 'px Fungky, Pixel, monospace'; ctx.fillText(d.ch, d.x, d.y);
+      });
+    } else if (p === 4) {                // chef-d'oeuvre : rayons dorés
+      ctx.save(); ctx.translate(W / 2, H * .42); ctx.rotate(T * .12);
+      ctx.fillStyle = 'rgba(255,212,0,.06)';
+      for (var k = 0; k < 12; k++) { ctx.rotate(Math.PI / 6); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-40, -700); ctx.lineTo(40, -700); ctx.fill(); }
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function resetPlayer() { player = { x: W / 2, y: H - 58, alive: true, inv: 2, respawn: 0, cool: 0, shield: false }; }
   function newGame() {
-    score = 0; lives = 3; wave = 0; newRecord = false;
+    score = 0; lives = 3; wave = 0; newRecord = false; phase = 0; prevPhase = 0; phaseT = 9;
     bullets = []; ebullets = []; enemies = []; parts = []; texts = [];
     resetPlayer(); overT = 0; clearT = 0;
     state = 'play'; paused = false;
@@ -291,7 +348,22 @@ canvas {
       }
     });
     diveT = 2.5;
-    banner = { a: 'REVISION ' + wave, b: wave === 1 ? 'Défends ta maquette !' : 'Le client a des « petits ajustements ».', t: 2.6 };
+    var np = Math.min(wave, 5) - 1;
+    if (np > phase) {
+      prevPhase = phase; phase = np; phaseT = 0;
+      banner = { a: 'PHASE ' + (np + 1) + ' : ' + PHASES[np].n, b: PHASES[np].b, t: 3 };
+      boom(W / 2, H / 2 - 10, BLOBS, 40, 220);
+      var R = REWARDS[np];
+      if (R.life) lives = Math.min(MAX_LIVES, lives + R.life);
+      if (R.shield) player.shield = true;
+      banner.c = R.txt; banner.t = 3.4;
+      sfx.jingle();
+    } else if (phase === 4 && !player.shield && player.alive) {
+      player.shield = true;
+      banner = { a: 'REVISION ' + wave, b: 'Nouvelles idées du client : on sublime !', c: 'BOUCLIER RECHARGE', t: 2.6 };
+    } else {
+      banner = { a: 'REVISION ' + wave, b: wave === 1 ? 'Fais briller ta maquette !' : 'Nouvelles idées du client : on sublime !', t: 2.6 };
+    }
     sfx.jingle();
   }
 
@@ -331,6 +403,12 @@ canvas {
 
   function killPlayer() {
     if (!player.alive) return;
+    if (player.shield) {   // le bouclier encaisse un coup
+      player.shield = false; player.inv = 1.4;
+      boom(player.x, player.y, ['#5ce1e6', '#ffffff'], 24, 140);
+      popText(player.x, player.y - 30, 'Bouclier !', '#5ce1e6'); sfx.hit();
+      return;
+    }
     player.alive = false; player.respawn = 2.2;
     boom(player.x, player.y, ['#ffd400', '#e2231a', '#ffffff', '#ff8a1f'], 40, 160);
     sfx.boom();
@@ -383,6 +461,10 @@ canvas {
   function update(dt) {
     T += dt;
     stars.forEach(function (s) { s.y += s.v * dt; if (s.y > H) { s.y = -2; s.x = Math.random() * W; } });
+    phaseT += dt;
+    if (phase >= 2) deco.forEach(function (d) { d.y += d.v * dt; if (d.y > H + 80) { d.y = -80; d.x = Math.random() * W; } });
+    if (phase === 4 && state === 'play' && !paused && player.alive && Math.random() < .5)
+      parts.push({ x: player.x + Math.random() * 10 - 5, y: player.y + 20, vx: 0, vy: 60 + Math.random() * 40, life: .45, c: BLOBS[Math.random() * 6 | 0], s: 2 });
     if (state !== 'play' || paused) { return; }
 
     // joueur
@@ -396,9 +478,12 @@ canvas {
       player.x = Math.max(22, Math.min(W - 22, player.x));
       player.cool -= dt; player.inv -= dt;
       var firing = keys[' '] || keys['arrowup'] || keys['z'] || keys['w'] || touch.on;
-      if (firing && player.cool <= 0 && bullets.length < 2) {
-        bullets.push({ x: player.x, y: player.y - 18 });
-        player.cool = .2; sfx.shoot();
+      var G = gun();
+      if (firing && player.cool <= 0 && bullets.length + G.n <= G.max) {
+        if (G.n === 1) bullets.push({ x: player.x, y: player.y - 18, vx: 0 });
+        else if (G.n === 2) { bullets.push({ x: player.x - 8, y: player.y - 14, vx: 0 }); bullets.push({ x: player.x + 8, y: player.y - 14, vx: 0 }); }
+        else { bullets.push({ x: player.x, y: player.y - 18, vx: 0 }); bullets.push({ x: player.x - 8, y: player.y - 14, vx: -110 }); bullets.push({ x: player.x + 8, y: player.y - 14, vx: 110 }); }
+        player.cool = G.cool; sfx.shoot();
       }
     } else if (lives > 0) {
       player.respawn -= dt;
@@ -408,8 +493,8 @@ canvas {
       if (overT <= 0 && state === 'play') state = 'over';
     }
 
-    bullets.forEach(function (b) { b.y -= 560 * dt; });
-    bullets = bullets.filter(function (b) { return b.y > -20; });
+    bullets.forEach(function (b) { b.y -= 560 * dt; b.x += (b.vx || 0) * dt; });
+    bullets = bullets.filter(function (b) { return b.y > -20 && b.x > -10 && b.x < W + 10; });
     ebullets.forEach(function (b) { b.x += b.vx * dt; b.y += b.vy * dt; });
     ebullets = ebullets.filter(function (b) { return b.y < H + 20 && b.x > -20 && b.x < W + 20; });
 
@@ -559,10 +644,13 @@ canvas {
   }
 
   function render() {
-    ctx.fillStyle = '#07070f'; ctx.fillRect(0, 0, W, H);
-    stars.forEach(function (s) {
+    var fade = Math.min(1, phaseT / 1.5);
+    if (fade < 1) drawBg(prevPhase, 1);
+    drawBg(phase, fade);
+    stars.forEach(function (s, i) {
       if (Math.sin(T * 3 + s.ph) < -.6) return;
-      ctx.fillStyle = s.c; ctx.fillRect(s.x | 0, s.y | 0, s.v > 60 ? 2 : 1, s.v > 60 ? 2 : 1);
+      if (phase === 0 && i % 5 > 1) return;   // croquis : ciel sobre, il se colore ensuite
+      ctx.fillStyle = phase === 4 && i % 2 ? '#ffd400' : s.c; ctx.fillRect(s.x | 0, s.y | 0, s.v > 60 ? 2 : 1, s.v > 60 ? 2 : 1);
     });
 
     if (state === 'title') { renderTitle(); return; }
@@ -575,10 +663,15 @@ canvas {
       draw(spr, e.x, e.y, ang);
     });
     ebullets.forEach(function (b) { ctx.fillStyle = '#ff5fa2'; ctx.fillRect(b.x - 1.5, b.y - 4, 3, 8); ctx.fillStyle = '#fff'; ctx.fillRect(b.x - .5, b.y - 3, 1, 4); });
-    bullets.forEach(function (b) { ctx.fillStyle = '#ffd400'; ctx.fillRect(b.x - 1.5, b.y - 6, 3, 12); ctx.fillStyle = '#e2231a'; ctx.fillRect(b.x - 1.5, b.y - 6, 3, 3); });
+    var SH = PHASES[phase].shot;
+    bullets.forEach(function (b) { ctx.fillStyle = SH[0]; ctx.fillRect(b.x - 1.5, b.y - 6, 3, 12); ctx.fillStyle = SH[1]; ctx.fillRect(b.x - 1.5, b.y - 6, 3, 3); });
 
     if (player.alive && (player.inv <= 0 || Math.floor(T * 12) % 2 === 0)) {
+      if (phase === 4) { ctx.globalAlpha = .18 + Math.sin(T * 5) * .08; ctx.fillStyle = '#ffd400';
+        ctx.beginPath(); ctx.arc(player.x, player.y, 30, 0, 7); ctx.fill(); ctx.globalAlpha = 1; }
       draw(SHIP, player.x, player.y);
+      if (player.shield) { ctx.strokeStyle = 'rgba(92,225,230,' + (.55 + Math.sin(T * 6) * .25) + ')'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(player.x, player.y + 2, 27, 0, 7); ctx.stroke(); }
       ctx.fillStyle = Math.floor(T * 20) % 2 ? '#ff8a1f' : '#ffd400';
       ctx.fillRect(player.x - 2, player.y + 18, 4, 3 + (Math.floor(T * 20) % 2) * 3);
     }
@@ -594,11 +687,13 @@ canvas {
     txt('RECORD', W / 2, 18, 9, '#e2231a');
     txt(String(hi), W / 2, 32, 10, '#fff');
     txt('REV. ' + wave, W - 16, 18, 9, '#e2231a', 'right');
+    txt(PHASES[phase].n, W - 16, 32, 7, '#9aa6c8', 'right');
     for (var i = 0; i < Math.max(0, lives - (player.alive ? 1 : 0)); i++) draw(SHIP, 20 + i * 26, H - 16, 0, 1.6);
 
     if (banner && banner.t > 0) {
       txt(banner.a, W / 2, H / 2 - 10, 16, '#ffd400');
       txt(banner.b, W / 2, H / 2 + 18, 8, '#fff');
+      if (banner.c) txt(banner.c, W / 2, H / 2 + 44, 10, '#5fdc6a');
     }
     if (state === 'over') renderOver();
     if (paused) {
@@ -616,7 +711,7 @@ canvas {
     ctx.fillStyle = '#e2231a'; ctx.fillText('une pause ?', W / 2 + 4, 112 + 4);
     ctx.fillStyle = '#ffd400'; ctx.fillText('une pause ?', W / 2, 112);
     txt('REVISIONS INFINIES', W / 2, 176, 14, '#fff');
-    txt('repousse les demandes du client', W / 2, 202, 8, '#9aa6c8');
+    txt('sublime chaque demande (même en Comic Sans)', W / 2, 202, 8, '#9aa6c8');
 
     var fr = Math.floor(T * 2.6) % 2;
     var rows = [[BRIEF[fr], 'LE BRIEF', '150 / 400 en vol'], [BUG[fr], 'LE BUG', '80 / 160 en vol'], [BLOB[fr], 'LE PIXEL MORT', '50 / 100 en vol']];
